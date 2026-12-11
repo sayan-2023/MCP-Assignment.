@@ -7,10 +7,12 @@ A minimal, production-style Python **MCP (Model Context Protocol)** server for m
 - **Control Plane (`data/registry.db`)**: Maps SHA-256 hashed caller bearer tokens to active tenant metadata and schema names. Resolved live on every request (zero restart needed when adding or offboarding restaurants).
 - **Data Plane (`data/schemas/tenant_<id>.db`)**: One isolated SQLite schema database per restaurant. Each request opens a connection exclusively to the caller's own schema file.
 - **Concurrency Safety**: Per-tenant `threading.Lock` + SQLite `WAL` + `BEGIN IMMEDIATE` + `BEFORE INSERT` trigger (`prevent_overlapping_booking`) guarantee zero double bookings under parallel load.
-- **MCP Protocol**: Official `mcp` SDK (`MCPServer` / FastMCP v2) over Streamable HTTP (`POST /mcp`) and `stdio` (`tabletap stdio`), exposing:
-  1. `list_bookings(date)`
-  2. `create_booking(table_id, guest_name, party_size, starts_at)` *(fixed 2-hour duration)*
-  3. `cancel_booking(booking_id)`
+- **MCP Protocol**: Official `mcp` Python SDK (`MCPServer` / FastMCP v2) over stateless Streamable HTTP (`POST /mcp`, `json_response=True`) and `stdio` (`tabletap stdio`).
+  - `TenantAuthASGIApp` authenticates `Authorization: Bearer <token>` (or `X-Tenant-Token`) on every `/mcp` request and binds `TenantContext` into a request-scoped `ContextVar` (`current_tenant`).
+  - `@mcp.tool()` handlers offload blocking SQLite calls to worker threads via `anyio.to_thread.run_sync` and expose:
+    1. `list_bookings(date)`
+    2. `create_booking(table_id, guest_name, party_size, starts_at)` *(fixed 2-hour duration)*
+    3. `cancel_booking(booking_id)`
 
 See [DECISIONS.md](DECISIONS.md) for all architectural and open-ended design decisions.
 
@@ -49,6 +51,14 @@ Default admin token (override with `TABLETAP_ADMIN_TOKEN`): `tok_admin_tabletap`
 
 ## Quickstart
 
+### 0. Install dependencies
+Requires Python `>=3.11`:
+```bash
+pip install -e .
+# or directly:
+pip install "fastapi>=0.115.0" "mcp>=2.3.0" "pydantic>=2.0.0" "uvicorn>=0.30.0"
+```
+
 ### 1. Run the HTTP MCP server
 ```bash
 python3 -m tabletap.cli serve --host 127.0.0.1 --port 8000
@@ -61,7 +71,7 @@ python3 scripts/demo.py
 
 ### 3. Run the test suite
 ```bash
-python3 -m unittest discover -s tests -v
+python3 -B -m unittest discover -s tests -v
 ```
 
 ## Example Usage (HTTP / curl)
@@ -88,6 +98,40 @@ curl -s -X POST http://127.0.0.1:8000/mcp \
   }'
 ```
 
+**List bookings (Bistro Aurora):**
+```bash
+curl -s -X POST http://127.0.0.1:8000/mcp \
+  -H "Authorization: Bearer tok_bistro_aurora_001" \
+  -H "Accept: application/json, text/event-stream" \
+  -H "Content-Type: application/json" \
+  -d '{
+    "jsonrpc": "2.0",
+    "id": 2,
+    "method": "tools/call",
+    "params": {
+      "name": "list_bookings",
+      "arguments": {"date": "2026-12-15"}
+    }
+  }'
+```
+
+**Cancel a booking (Bistro Aurora):**
+```bash
+curl -s -X POST http://127.0.0.1:8000/mcp \
+  -H "Authorization: Bearer tok_bistro_aurora_001" \
+  -H "Accept: application/json, text/event-stream" \
+  -H "Content-Type: application/json" \
+  -d '{
+    "jsonrpc": "2.0",
+    "id": 3,
+    "method": "tools/call",
+    "params": {
+      "name": "cancel_booking",
+      "arguments": {"booking_id": "<booking_id>"}
+    }
+  }'
+```
+
 **Add a 3rd restaurant live (no server restart):**
 ```bash
 curl -s -X POST http://127.0.0.1:8000/admin/tenants \
@@ -102,8 +146,10 @@ curl -s -X DELETE http://127.0.0.1:8000/admin/tenants/sushi_zen \
   -H "Authorization: Bearer tok_admin_tabletap"
 ```
 
-## Optional Stdio MCP Mode
+## Connecting an MCP Client (AI Assistant)
 
+- **Streamable HTTP:** Point your MCP client to `http://127.0.0.1:8000/mcp` with header `Authorization: Bearer <restaurant_token>`.
+- **Stdio Mode:**
 ```bash
 TABLETAP_TOKEN=tok_bistro_aurora_001 python3 -m tabletap.cli stdio
 ```
