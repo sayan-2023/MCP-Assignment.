@@ -1,0 +1,14 @@
+[project]
+name = "tabletap-mcp"
+version = "1.0.0"
+description = "Multi-tenant MCP server for restaurant table bookings with strict per-tenant schema isolation."
+requires-python = ">=3.11"
+dependencies = [
+    "fastapi>=0.115.0",
+    "mcp>=2.3.0",
+    "pydantic>=2.0.0",
+    "uvicorn>=0.30.0",
+]
+
+[project.scripts]
+tabletap = "tabletap.cli:main"
